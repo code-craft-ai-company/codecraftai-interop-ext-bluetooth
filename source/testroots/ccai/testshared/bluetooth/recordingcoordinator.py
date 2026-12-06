@@ -55,6 +55,7 @@ class RecordingBumbleDevice:
         """
         self.listeners: Dict[str, List[Callable[[Any], None]]] = {}
         self.connect_calls: List[str] = []
+        self.connect_timeouts: List[Optional[float]] = []
         if connection is None:
             connection = RecordingConnection()
         self.connection = connection
@@ -71,15 +72,17 @@ class RecordingBumbleDevice:
         listeners.append(listener)
         return
 
-    async def connect(self, address: str) -> RecordingConnection:
+    async def connect(self, address: str, timeout: Optional[float] = None) -> RecordingConnection:
         """
             Records a connect request and returns the configured connection.
 
             :param address: The address that was asked for.
+            :param timeout: The connect timeout that was asked for (recorded in ``connect_timeouts``).
 
             :returns: The configured connection object.
         """
         self.connect_calls.append(address)
+        self.connect_timeouts.append(timeout)
         return self.connection
 
     def emit_advertisement(self, advertisement: Any) -> int:

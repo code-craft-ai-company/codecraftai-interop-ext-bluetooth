@@ -2,6 +2,7 @@ import logging
 import asyncio
 import threading
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from bumble.device import Device
 from bumble.transport import open_transport_or_link
 
@@ -61,10 +62,16 @@ class BluetoothCoordinator:
 
             self._loop.call_soon_threadsafe(self._loop.stop)
 
+        loop_thread_exited = True
         if self._loop_thread and self._loop_thread.is_alive():
             self._loop_thread.join(timeout=5.0)
             if self._loop_thread.is_alive():
+                 loop_thread_exited = False
                  logger.warning("Bluetooth Coordinator loop thread did not exit cleanly")
+
+        # Close the loop only once its thread has stopped running it; closing a running loop raises.
+        if self._loop is not None and loop_thread_exited and not self._loop.is_running() and not self._loop.is_closed():
+            self._loop.close()
 
         self._running = False
         self._loop = None
@@ -79,12 +86,26 @@ class BluetoothCoordinator:
     def submit_coroutine(self, coro, timeout=10.0):
         """
         Submits a coroutine to the background loop and waits for the result.
+
+        When the wait times out, the coroutine is cancelled on the loop before the timeout is
+        re-raised, so abandoned work (a pending connect, for example) does not keep running.
+
+        :param coro: The coroutine to run on the coordinator's loop.
+        :param timeout: The time in seconds to wait for the result.
+
+        :returns: The result of the coroutine.
+        :raises: TimeoutError when the coroutine did not complete within ``timeout``.
         """
         if not self._loop:
             raise RuntimeError("Coordinator loop not running")
 
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=timeout)
+        try:
+            rtnval = future.result(timeout=timeout)
+        except FutureTimeoutError:
+            future.cancel()
+            raise
+        return rtnval
 
     def _run_loop(self, loop):
         asyncio.set_event_loop(loop)
