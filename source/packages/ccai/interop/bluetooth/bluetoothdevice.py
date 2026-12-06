@@ -5,6 +5,13 @@ from .deviceevidence import BluetoothDeviceEvidence
 
 logger = logging.getLogger(__name__)
 
+# The default time in seconds bumble is given to establish a connection.
+DEFAULT_CONNECT_TIMEOUT = 10.0
+
+# The extra time in seconds the caller waits beyond the connect timeout, so bumble's own timeout (which
+# cancels the pending connection on the controller) fires before the coordinator stops waiting.
+CONNECT_WAIT_MARGIN = 5.0
+
 class BluetoothDevice:
     """
     Represents a specific Bluetooth device.
@@ -25,20 +32,26 @@ class BluetoothDevice:
         """
         self._evidence = evidence
 
-    def connect(self):
+    def connect(self, timeout: float = DEFAULT_CONNECT_TIMEOUT):
         """
         Connects to the device.
+
+        :param timeout: The time in seconds bumble is given to establish the connection; the
+                        coordinator waits slightly longer than this for the result.
+
+        :returns: The connection.
         """
         logger.info(f"Connecting to device {self.address}")
         # Execute the connection on the coordinator's loop
-        self.connection = self.coordinator.submit_coroutine(self._async_connect())
+        self.connection = self.coordinator.submit_coroutine(self._async_connect(timeout=timeout),
+                                                            timeout=timeout + CONNECT_WAIT_MARGIN)
         logger.info(f"Connected to {self.address}")
         return self.connection
 
-    async def _async_connect(self):
+    async def _async_connect(self, timeout: float = DEFAULT_CONNECT_TIMEOUT):
         if not self.coordinator.device:
              raise RuntimeError("Coordinator not initialized. Call startup() on coordinator first.")
-        return await self.coordinator.device.connect(self.address)
+        return await self.coordinator.device.connect(self.address, timeout=timeout)
 
     def disconnect(self):
         """

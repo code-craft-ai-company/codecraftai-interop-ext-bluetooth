@@ -96,27 +96,42 @@ class BluetoothPresence:
         """
         Starts the Bluetooth presence manager.
         """
+        # The state is claimed under the lock, but the lock is NOT held while the coordinator starts and
+        # scanning begins: advertisements are delivered on the coordinator's loop thread and
+        # '_on_advertisement' takes the same lock, so holding it here would deadlock 'start'.
         with self._lock:
             if self._running:
                 return
-            
+
             self._running = True
-            
-            # Initialize coordinator
-            try:
-                self._coordinator.startup()
-            except Exception as e:
-                logger.error(f"Failed to start Bluetooth coordinator: {e}")
+
+        # Initialize coordinator
+        try:
+            self._coordinator.startup()
+        except Exception as e:
+            logger.error(f"Failed to start Bluetooth coordinator: {e}")
+            with self._lock:
                 self._running = False
-                raise
-            
-            # Start continuous scanning
-            # We need to register the callback.
-            # Ideally this should be done safely on the loop.
-            # Using submit_coroutine to register callback is tricky because 'on' is not async usually.
-            # However, Bumble 'on' just appends to a list.
-            # We can define a coroutine to register it to be safe.
+            raise
+
+        # Start continuous scanning
+        # We need to register the callback.
+        # Ideally this should be done safely on the loop.
+        # Using submit_coroutine to register callback is tricky because 'on' is not async usually.
+        # However, Bumble 'on' just appends to a list.
+        # We can define a coroutine to register it to be safe.
+        scan_started = False
+        try:
             self._coordinator.submit_coroutine(self._register_callback_and_scan())
+            scan_started = True
+        finally:
+            if not scan_started:
+                # Roll back so the presence does not report running without a scan; the error propagates.
+                with self._lock:
+                    self._running = False
+                self._coordinator.shutdown()
+
+        return
 
 
     def stop(self):
@@ -129,10 +144,15 @@ class BluetoothPresence:
             self._running = False
         
         try:
-            self._coordinator.stop_scanning()
-            self._coordinator.shutdown()
+            try:
+                self._coordinator.stop_scanning()
+            finally:
+                # The coordinator is shut down even when stopping the scan failed, so its loop thread ends.
+                self._coordinator.shutdown()
         except Exception as e:
             logger.warning(f"Error stopping coordinator: {e}")
+
+        return
 
 
     async def _register_callback_and_scan(self):
@@ -140,7 +160,9 @@ class BluetoothPresence:
         if hasattr(self._coordinator.device, 'on'):
              self._coordinator.device.on('advertisement', self._on_advertisement)
         
-        await self._coordinator._async_start_scanning()
+        # Duplicate filtering is turned off so that advertisers keep being reported: that keeps the RSSI
+        # evidence fresh and lets a search window opened after a device's first report still see it.
+        await self._coordinator._async_start_scanning(filter_duplicates=False)
 
     def _on_advertisement(self, entry):
         """
